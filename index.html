@@ -115,10 +115,17 @@ const reduit = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const attendre = ms => new Promise(r => setTimeout(r, ms));
 const hasard = () => Math.random() - .5;
 
+/** Entier entre 1 et max, tiré par le générateur cryptographique du navigateur, sans biais. */
+function aleatoire(max) {
+  const a = new Uint32Array(1), limite = 2 ** 32 - 2 ** 32 % max;
+  do crypto.getRandomValues(a); while (a[0] >= limite);
+  return 1 + a[0] % max;
+}
+
 /** k numéros distincts entre 1 et max, triés. */
 function tirer(max, k) {
   const s = new Set();
-  while (s.size < k) s.add(1 + Math.floor(Math.random() * max));
+  while (s.size < k) s.add(aleatoire(max));
   return [...s].sort((a, b) => a - b);
 }
 
