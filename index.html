@@ -202,6 +202,27 @@
     }
 
     button:active { transform: scale(.97); }
+    button:disabled { opacity: .55; cursor: wait; transform: none; }
+
+    /* ===== Boulier (tirage façon télé) ===== */
+    .boulier {
+      height: 0;
+      opacity: 0;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      transition: height .45s ease, opacity .45s ease, margin .45s ease;
+    }
+    .boulier.actif {
+      height: 236px;
+      opacity: 1;
+      margin-bottom: 1.2rem;
+    }
+    .boulier canvas {
+      width: 230px;
+      height: 236px;
+      display: block;
+    }
 
     button.btn-principal {
       background: linear-gradient(135deg, #ffe76e, var(--gold2));
@@ -381,6 +402,8 @@
   <div class="card principaux">
     <h2>🟡 Numéros principaux (1 – 50)</h2>
 
+    <div class="boulier" id="main-boulier"><canvas></canvas></div>
+
     <div class="balls-zone" id="main-balls">
       <!-- Placeholder visuel avant le premier tirage -->
       <div class="placeholder" id="main-placeholder">
@@ -388,7 +411,7 @@
       </div>
     </div>
 
-    <button class="btn-principal" onclick="tirerPrincipaux()">
+    <button class="btn-principal" id="btn-principal" onclick="tirerPrincipaux()">
       🎱 Générer les 5 numéros principaux
     </button>
   </div>
@@ -397,13 +420,15 @@
   <div class="card complementaire">
     <h2>🔴 Numéros complémentaires (1 – 12)</h2>
 
+    <div class="boulier" id="comp-boulier"><canvas></canvas></div>
+
     <div class="balls-zone" id="comp-balls">
       <div class="placeholder" id="comp-placeholder">
         <span>?</span><span>?</span>
       </div>
     </div>
 
-    <button class="btn-complementaire" onclick="tirerComplementaire()">
+    <button class="btn-complementaire" id="btn-complementaire" onclick="tirerComplementaire()">
       🎲 Générer les 2 numéros complémentaires
     </button>
   </div>
@@ -491,6 +516,253 @@
     }
 
     /* ============================================================
+       Boulier animé (sphère où les boules tournent avant de sortir)
+    ============================================================ */
+    const attendre = ms => new Promise(r => setTimeout(r, ms));
+    const mouvementReduit = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    class Boulier {
+      /**
+       * @param {HTMLCanvasElement} canvas
+       * @param {number} min  plus petit numéro du boulier
+       * @param {number} max  plus grand numéro du boulier
+       * @param {{clair:string, fonce:string, texte:string}} couleurs
+       */
+      constructor(canvas, min, max, couleurs) {
+        this.canvas = canvas;
+        this.ctx = canvas.getContext('2d');
+        this.min = min;
+        this.max = max;
+        this.couleurs = couleurs;
+        this.boules = [];
+        this.enMarche = false;
+      }
+
+      /** Remplit la sphère et lance le brassage. */
+      demarrer() {
+        const dpr = window.devicePixelRatio || 1;
+        this.L = 230; this.H = 236;
+        this.canvas.width = this.L * dpr;
+        this.canvas.height = this.H * dpr;
+        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        this.cx = this.L / 2;
+        this.cy = 108;
+        this.R = 100;
+        const nb = this.max - this.min + 1;
+        this.r = Math.min(this.R * Math.sqrt(0.38 / nb), 20);
+
+        // Boules placées au hasard au fond de la sphère
+        this.boules = [];
+        for (let n = this.min; n <= this.max; n++) {
+          const a = Math.random() * Math.PI * 2;
+          const d = Math.random() * (this.R - this.r - 4);
+          this.boules.push({
+            n,
+            x: this.cx + Math.cos(a) * d,
+            y: this.cy + Math.abs(Math.sin(a)) * d,
+            vx: (Math.random() - .5) * 200,
+            vy: (Math.random() - .5) * 200,
+            sortie: null
+          });
+        }
+
+        this.enMarche = true;
+        this.dernier = performance.now();
+        const boucle = t => {
+          if (!this.enMarche) return;
+          const dt = Math.min((t - this.dernier) / 1000, 1 / 30);
+          this.dernier = t;
+          this.physique(dt / 2);
+          this.physique(dt / 2);
+          this.dessiner(t);
+          requestAnimationFrame(boucle);
+        };
+        requestAnimationFrame(boucle);
+      }
+
+      arreter() { this.enMarche = false; }
+
+      /** Fait sortir la boule `n` par le bas ; résout quand elle est sortie. */
+      extraire(n) {
+        const b = this.boules.find(b => b.n === n);
+        if (!b) return Promise.resolve();
+        return new Promise(resolve => {
+          b.sortie = { t0: performance.now(), x0: b.x, y0: b.y, resolve };
+        });
+      }
+
+      physique(dt) {
+        const { cx, cy, R, r } = this;
+        const lim = R - r - 2;
+
+        for (const b of this.boules) {
+          if (b.sortie) continue;
+          const dx = b.x - cx, dy = b.y - cy;
+          // Tourbillon + gravité + souffle d'air par le bas + agitation
+          b.vx += (-dy * 7 + (Math.random() - .5) * 1400) * dt;
+          b.vy += (dx * 7 + 380 + (Math.random() - .5) * 1400) * dt;
+          if (dy > R * 0.35) b.vy -= 2600 * dt;
+          b.vx *= 0.995; b.vy *= 0.995;
+          const v = Math.hypot(b.vx, b.vy);
+          if (v > 650) { b.vx *= 650 / v; b.vy *= 650 / v; }
+          b.x += b.vx * dt; b.y += b.vy * dt;
+
+          // Rebond sur la paroi de la sphère
+          const ex = b.x - cx, ey = b.y - cy;
+          const d = Math.hypot(ex, ey);
+          if (d > lim) {
+            const nx = ex / d, ny = ey / d;
+            b.x = cx + nx * lim; b.y = cy + ny * lim;
+            const vn = b.vx * nx + b.vy * ny;
+            if (vn > 0) { b.vx -= 1.8 * vn * nx; b.vy -= 1.8 * vn * ny; }
+          }
+        }
+
+        // Chocs entre boules
+        const libres = this.boules.filter(b => !b.sortie);
+        const deux = 2 * r;
+        for (let i = 0; i < libres.length; i++) {
+          for (let j = i + 1; j < libres.length; j++) {
+            const a = libres[i], c = libres[j];
+            const dx = c.x - a.x, dy = c.y - a.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 === 0 || d2 >= deux * deux) continue;
+            const d = Math.sqrt(d2), nx = dx / d, ny = dy / d;
+            const recul = (deux - d) / 2;
+            a.x -= nx * recul; a.y -= ny * recul;
+            c.x += nx * recul; c.y += ny * recul;
+            const vr = (c.vx - a.vx) * nx + (c.vy - a.vy) * ny;
+            if (vr < 0) {
+              a.vx += vr * nx; a.vy += vr * ny;
+              c.vx -= vr * nx; c.vy -= vr * ny;
+            }
+          }
+        }
+      }
+
+      dessinerBoule(x, y, r, n) {
+        const { ctx, couleurs } = this;
+        const g = ctx.createRadialGradient(x - r * .35, y - r * .4, r * .1, x, y, r);
+        g.addColorStop(0, couleurs.clair);
+        g.addColorStop(1, couleurs.fonce);
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fillStyle = g;
+        ctx.fill();
+        ctx.fillStyle = couleurs.texte;
+        ctx.font = `900 ${Math.round(r * 1.05)}px 'Segoe UI', system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(n, x, y + r * .06);
+      }
+
+      dessiner(maintenant) {
+        const { ctx, cx, cy, R, r } = this;
+        ctx.clearRect(0, 0, this.L, this.H);
+
+        // Socle et tube de sortie
+        ctx.fillStyle = '#4b2a9a';
+        ctx.fillRect(cx - r - 4, cy + R - 6, 2 * r + 8, this.H - (cy + R - 6));
+        ctx.fillStyle = 'rgba(0,0,0,.35)';
+        ctx.fillRect(cx - r - 1, cy + R - 6, 2 * r + 2, this.H - (cy + R - 6));
+
+        // Fond de la sphère
+        ctx.beginPath();
+        ctx.arc(cx, cy, R, 0, Math.PI * 2);
+        const fond = ctx.createRadialGradient(cx, cy - R * .3, R * .1, cx, cy, R);
+        fond.addColorStop(0, 'rgba(255,255,255,.10)');
+        fond.addColorStop(1, 'rgba(255,255,255,.03)');
+        ctx.fillStyle = fond;
+        ctx.fill();
+
+        // Boules qui tournent
+        for (const b of this.boules) if (!b.sortie) this.dessinerBoule(b.x, b.y, r, b.n);
+
+        // Boules en train de sortir (glissent vers le tube)
+        const DUREE = 420;
+        for (const b of [...this.boules]) {
+          if (!b.sortie) continue;
+          const p = Math.min((maintenant - b.sortie.t0) / DUREE, 1);
+          const e = p * p * (3 - 2 * p);
+          const x = b.sortie.x0 + (cx - b.sortie.x0) * e;
+          const y = b.sortie.y0 + (this.H + r - b.sortie.y0) * e;
+          this.dessinerBoule(x, y, r * (1 + .25 * Math.sin(p * Math.PI)), b.n);
+          if (p >= 1) {
+            this.boules.splice(this.boules.indexOf(b), 1);
+            b.sortie.resolve();
+          }
+        }
+
+        // Verre : contour doré + reflet
+        ctx.beginPath();
+        ctx.arc(cx, cy, R, 0, Math.PI * 2);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#f5c518';
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy, R - 10, Math.PI * 1.1, Math.PI * 1.45);
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(255,255,255,.28)';
+        ctx.stroke();
+      }
+    }
+
+    const boulierPrincipal = new Boulier(
+      document.querySelector('#main-boulier canvas'), 1, 50,
+      { clair: '#fff1a8', fonce: '#e6a800', texte: '#3a2800' }
+    );
+    const boulierComp = new Boulier(
+      document.querySelector('#comp-boulier canvas'), 1, 12,
+      { clair: '#ffb3bf', fonce: '#b5182f', texte: '#fff' }
+    );
+
+    /** Place une bille dans la zone, à sa place dans l'ordre croissant. */
+    function poserBille(zone, n, classe) {
+      const bille = document.createElement('div');
+      bille.className = `ball ${classe}`;
+      bille.style.animationDelay = '0s';
+      bille.textContent = n;
+      bille.dataset.n = n;
+      const suivante = [...zone.children].find(el => Number(el.dataset.n) > n);
+      zone.insertBefore(bille, suivante || null);
+    }
+
+    /**
+     * Déroule un tirage : le boulier tourne, puis chaque numéro sort
+     * dans un ordre aléatoire et se range dans la grille.
+     */
+    async function animerTirage({ boulier, idBoulier, zone, bouton, numeros, classe }) {
+      bouton.disabled = true;
+      zone.innerHTML = '';
+
+      if (mouvementReduit) {
+        numeros.forEach(n => poserBille(zone, n, classe));
+        bouton.disabled = false;
+        return;
+      }
+
+      const cadre = document.getElementById(idBoulier);
+      boulier.demarrer();
+      cadre.classList.add('actif');
+      await attendre(1600);
+
+      const ordreDeSortie = [...numeros].sort(() => Math.random() - .5);
+      for (const n of ordreDeSortie) {
+        await boulier.extraire(n);
+        poserBille(zone, n, classe);
+        await attendre(380);
+      }
+
+      await attendre(500);
+      cadre.classList.remove('actif');
+      await attendre(450);
+      boulier.arreter();
+      bouton.disabled = false;
+    }
+
+    /* ============================================================
        État de la session
     ============================================================ */
     let derniersPrincipaux = [];    // mémorisé pour l'historique combiné
@@ -498,22 +770,17 @@
     /* ============================================================
        Tirage des numéros principaux
     ============================================================ */
-    function tirerPrincipaux() {
+    async function tirerPrincipaux() {
       const numeros = genererUniques(1, 50, 5);
       derniersPrincipaux = numeros;
 
-      const zone = document.getElementById('main-balls');
-
-      // Retirer le placeholder et les anciennes billes
-      zone.innerHTML = '';
-
-      // Créer les nouvelles billes avec animation en cascade
-      numeros.forEach((n, i) => {
-        const bille = document.createElement('div');
-        bille.className = 'ball principal';
-        bille.style.animationDelay = `${i * 0.1}s`;
-        bille.textContent = n;
-        zone.appendChild(bille);
+      await animerTirage({
+        boulier: boulierPrincipal,
+        idBoulier: 'main-boulier',
+        zone: document.getElementById('main-balls'),
+        bouton: document.getElementById('btn-principal'),
+        numeros,
+        classe: 'principal'
       });
 
       // Ajouter à l'historique (sans complémentaire pour l'instant)
@@ -521,21 +788,19 @@
     }
 
     /* ============================================================
-       Tirage du numéro complémentaire
+       Tirage des numéros complémentaires
     ============================================================ */
-    function tirerComplementaire() {
-      // 2 numéros complémentaires distincts entre 1 et 10
+    async function tirerComplementaire() {
+      // 2 numéros complémentaires distincts entre 1 et 12
       const numeros = genererUniques(1, 12, 2);
 
-      const zone = document.getElementById('comp-balls');
-      zone.innerHTML = '';
-
-      numeros.forEach((n, i) => {
-        const bille = document.createElement('div');
-        bille.className = 'ball complementaire';
-        bille.style.animationDelay = `${i * 0.15}s`;
-        bille.textContent = n;
-        zone.appendChild(bille);
+      await animerTirage({
+        boulier: boulierComp,
+        idBoulier: 'comp-boulier',
+        zone: document.getElementById('comp-balls'),
+        bouton: document.getElementById('btn-complementaire'),
+        numeros,
+        classe: 'complementaire'
       });
 
       // Ajouter à l'historique avec contexte
